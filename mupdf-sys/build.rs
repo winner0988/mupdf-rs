@@ -206,7 +206,8 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         }
     }
 
-    // The OpenJPEG and lcms2 fixes are already in the versions bundled with MuPDF 1.28.6.
+    // The OpenJPEG and lcms2 fixes are already in the versions bundled with MuPDF 1.28.6 and
+    // 1.28.7.
     // Tesseract 5.5.2 lacks bounds checking on count and length fields read
     // from traineddata files before allocating or indexing arrays, as well as
     // LSTM gate matrix and recoder sanity checks. Fixed upstream in
@@ -818,7 +819,7 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         ),
     ];
 
-    // FreeType 2.14.3, bundled with MuPDF 1.28.6, lacks upstream fixes from
+    // FreeType 2.14.3, bundled with MuPDF 1.28.6 and 1.28.7, lacks upstream fixes from
     // FreeType 2.15.0 in code that MuPDF builds: the TrueType bytecode
     // interpreter, CID and CFF charstring loading, and fixed-point helpers
     // (winner0988/Pdf-reader#626). Applied in order:
