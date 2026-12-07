@@ -473,3 +473,15 @@ int mupdf_pdf_lookup_page_number(fz_context *ctx, pdf_document *doc, pdf_obj *pa
 {
     TRY_CATCH(int, -1, pdf_lookup_page_number(ctx, doc, page_obj));
 }
+
+/* MuPDF's in-memory flag that keeps an annotation out of pdf_process_annot
+   (winner0988/Pdf-reader#445, ADR 0035). It is not written to the file. */
+int mupdf_pdf_annot_hidden_for_editing(fz_context *ctx, pdf_annot *annot, mupdf_error_t **errptr)
+{
+    TRY_CATCH(int, 0, pdf_annot_hidden_for_editing(ctx, annot));
+}
+
+void mupdf_pdf_set_annot_hidden_for_editing(fz_context *ctx, pdf_annot *annot, int hidden, mupdf_error_t **errptr)
+{
+    TRY_CATCH_VOID(pdf_set_annot_hidden_for_editing(ctx, annot, hidden));
+}

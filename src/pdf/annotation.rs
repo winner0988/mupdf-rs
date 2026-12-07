@@ -400,6 +400,42 @@ impl PdfAnnotation {
         unsafe { pdf_set_annot_hot(context(), self.inner.as_ptr(), i32::from(hot)) }
     }
 
+    /// Whether MuPDF leaves this annotation out when it draws the page's annotations
+    /// (`pdf_annot_hidden_for_editing`). See [`Self::set_hidden_for_editing()`].
+    pub fn is_hidden_for_editing(&self) -> Result<bool, Error> {
+        self.ensure_attached()?;
+        unsafe {
+            ffi_try!(mupdf_pdf_annot_hidden_for_editing(
+                context(),
+                self.inner.as_ptr()
+            ))
+        }
+        .map(|hidden| hidden != 0)
+    }
+
+    /// Leaves this annotation out of everything that draws the page's annotations (MuPDF's
+    /// `pdf_process_annot`, behind `fz_run_page`, [`Page::run_annotations`] and
+    /// [`Page::to_pixmap`] with `show_extras`), or puts it back
+    /// (`pdf_set_annot_hidden_for_editing`).
+    ///
+    /// The flag is separate from the `/F` flags ([`Self::set_flags()`]): it lives only in
+    /// MuPDF's memory, on this loaded annotation, and is never written to the file. Loading the
+    /// page again while any handle keeps it alive (an annotation keeps its page) gives the same
+    /// annotation, flag included; once every handle is gone, the next load starts shown.
+    ///
+    /// [`Page::run_annotations`]: crate::Page::run_annotations
+    /// [`Page::to_pixmap`]: crate::Page::to_pixmap
+    pub fn set_hidden_for_editing(&mut self, hidden: bool) -> Result<(), Error> {
+        self.ensure_attached()?;
+        unsafe {
+            ffi_try!(mupdf_pdf_set_annot_hidden_for_editing(
+                context(),
+                self.inner.as_ptr(),
+                c_int::from(hidden)
+            ))
+        }
+    }
+
     pub fn is_active(&self) -> bool {
         if !self.is_attached() {
             return false;

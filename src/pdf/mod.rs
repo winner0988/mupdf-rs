@@ -3,6 +3,7 @@ pub mod document;
 pub mod filter;
 pub mod graft_map;
 pub mod intent;
+pub mod layer;
 pub mod links;
 pub mod object;
 pub mod page;
@@ -26,6 +27,7 @@ pub use document::{
 pub use filter::PdfFilterOptions;
 pub use graft_map::PdfGraftMap;
 pub use intent::Intent;
+pub use layer::{LayerConfigUiEntry, LayerConfigUiType};
 pub use links::{
     DestPageResolver, FileSpec, LinkAction, PdfAction, PdfDestination, PdfLink, PdfLinkAnnot,
 };

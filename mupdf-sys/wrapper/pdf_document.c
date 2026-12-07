@@ -328,3 +328,35 @@ void mupdf_pdf_abandon_operation(fz_context *ctx, pdf_document *doc, mupdf_error
 {
     TRY_CATCH_VOID(pdf_abandon_operation(ctx, doc));
 }
+
+/* The entries of the current layer configuration's UI (optional content,
+   winner0988/Pdf-reader#442). The index is checked against
+   pdf_count_layer_config_ui inside the fz_try, before MuPDF looks it up. */
+static void check_layer_config_ui_index(fz_context *ctx, pdf_document *doc, int ui)
+{
+    if (ui < 0 || ui >= pdf_count_layer_config_ui(ctx, doc))
+        fz_throw(ctx, FZ_ERROR_ARGUMENT, "layer config UI entry %d is out of range", ui);
+}
+
+int mupdf_pdf_count_layer_config_ui(fz_context *ctx, pdf_document *doc, mupdf_error_t **errptr)
+{
+    TRY_CATCH(int, 0, pdf_count_layer_config_ui(ctx, doc));
+}
+
+/* info->text points into the document's objects: the caller copies it before
+   the next call that may change the document. */
+void mupdf_pdf_layer_config_ui_info(fz_context *ctx, pdf_document *doc, int ui, pdf_layer_config_ui *info, mupdf_error_t **errptr)
+{
+    TRY_CATCH_VOID(
+        check_layer_config_ui_index(ctx, doc, ui);
+        pdf_layer_config_ui_info(ctx, doc, ui, info)
+    );
+}
+
+void mupdf_pdf_toggle_layer_config_ui(fz_context *ctx, pdf_document *doc, int ui, mupdf_error_t **errptr)
+{
+    TRY_CATCH_VOID(
+        check_layer_config_ui_index(ctx, doc, ui);
+        pdf_toggle_layer_config_ui(ctx, doc, ui)
+    );
+}
