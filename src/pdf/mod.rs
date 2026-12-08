@@ -5,6 +5,7 @@ pub mod graft_map;
 pub mod intent;
 pub mod layer;
 pub mod links;
+pub mod marked_content;
 pub mod object;
 pub mod page;
 pub mod text_filter;
@@ -30,6 +31,10 @@ pub use intent::Intent;
 pub use layer::{LayerConfigUiEntry, LayerConfigUiType};
 pub use links::{
     DestPageResolver, FileSpec, LinkAction, PdfAction, PdfDestination, PdfLink, PdfLinkAnnot,
+};
+pub use marked_content::{
+    InlineMarkedContentAltText, InlineMarkedContentAltTextScan, MarkedContentAltTextKey,
+    MarkedContentAltTextLimits,
 };
 pub use object::{PdfArrayIter, PdfDictIter, PdfObject};
 pub use page::{

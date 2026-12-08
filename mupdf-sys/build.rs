@@ -1099,11 +1099,173 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         ),
     ];
 
+    // Alternate text in inline marked-content property lists on redacted pages
+    // (winner0988/Pdf-reader#803, ADR 0038), not in upstream (1.28.x branch or master) as of
+    // 2026-12-08. MuPDF's sanitize filter passes the property list of `BDC` and `DP` on as it is,
+    // so `/ActualText`, `/Alt` and `/E` written inline in the content (`/Span <</ActualText
+    // (...)>> BDC`) stayed in a redacted page. MuPDF has no hook for that dictionary, hence:
+    // - pdf-op-filter.c: the sanitize processor gets a flag. When it is set, `BDC` and `DP` pass on
+    //   a copy of an inline property list without those three keys; every other key (`/MCID`,
+    //   `/Lang`, `/OC`, ...) stays, and a named property list (`/Span /MC0 BDC`) is passed on as it
+    //   is. A new factory, `pdf_new_sanitize_filter_strip_marked_content_alt_text`, makes such a
+    //   filter.
+    // - pdf-clean.c: `pdf_redact_page_strip_marked_content_alt_text` and
+    //   `pdf_apply_redaction_strip_marked_content_alt_text` redact as `pdf_redact_page` and
+    //   `pdf_apply_redaction` do, with that factory in the filter list, so the Form XObjects the
+    //   redaction instances get the same filter. The two existing functions are unchanged.
+    // No public struct changes: the wrapper and bindgen read the unpatched headers, so the new
+    // functions are declared in wrapper/pdf_marked_content.c.
+    let marked_content_alt_text_patches: &[(&str, &str, &str)] = &[
+        (
+            "source/pdf/pdf-op-filter.c",
+            "\tpdf_filter_options *global_options;\n\tfz_path *path;\n} pdf_sanitize_processor;\n",
+            concat!(
+                "\tpdf_filter_options *global_options;\n\tfz_path *path;\n",
+                "\t/* pdf-reader #803: drop /ActualText, /Alt and /E from inline BDC and DP property lists. */\n",
+                "\tint strip_marked_content_alt_text;\n",
+                "} pdf_sanitize_processor;\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            "/* marked content */\n\nstatic void\npdf_filter_MP(fz_context *ctx, pdf_processor *proc, const char *tag)\n",
+            concat!(
+                "/* marked content */\n\n",
+                "/* pdf-reader #803: the property list to pass on for BDC or DP. When the filter is asked to,\n",
+                " * an inline property list comes back as a copy without /ActualText, /Alt and /E; every other\n",
+                " * key stays. A named property list (raw is a name) comes back as it is. Returns a new\n",
+                " * reference. */\n",
+                "static pdf_obj *\n",
+                "props_without_alt_text(fz_context *ctx, pdf_sanitize_processor *p, pdf_obj *raw)\n",
+                "{\n",
+                "\tpdf_obj *copy;\n\n",
+                "\tif (!p->strip_marked_content_alt_text || !pdf_is_dict(ctx, raw))\n",
+                "\t\treturn pdf_keep_obj(ctx, raw);\n",
+                "\tif (!pdf_dict_get(ctx, raw, PDF_NAME(ActualText)) &&\n",
+                "\t\t!pdf_dict_get(ctx, raw, PDF_NAME(Alt)) &&\n",
+                "\t\t!pdf_dict_get(ctx, raw, PDF_NAME(E)))\n",
+                "\t\treturn pdf_keep_obj(ctx, raw);\n\n",
+                "\tcopy = pdf_copy_dict(ctx, raw);\n",
+                "\tfz_try(ctx)\n",
+                "\t{\n",
+                "\t\tpdf_dict_del(ctx, copy, PDF_NAME(ActualText));\n",
+                "\t\tpdf_dict_del(ctx, copy, PDF_NAME(Alt));\n",
+                "\t\tpdf_dict_del(ctx, copy, PDF_NAME(E));\n",
+                "\t}\n",
+                "\tfz_catch(ctx)\n",
+                "\t{\n",
+                "\t\tpdf_drop_obj(ctx, copy);\n",
+                "\t\tfz_rethrow(ctx);\n",
+                "\t}\n",
+                "\treturn copy;\n",
+                "}\n\n",
+                "static void\npdf_filter_MP(fz_context *ctx, pdf_processor *proc, const char *tag)\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            "\tif (p->super.chain->op_DP)\n\t\tp->super.chain->op_DP(ctx, p->super.chain, tag, raw, cooked);\n",
+            concat!(
+                "\tif (p->super.chain->op_DP)\n",
+                "\t{\n",
+                "\t\t/* pdf-reader #803 */\n",
+                "\t\tpdf_obj *props = props_without_alt_text(ctx, p, raw);\n",
+                "\t\tfz_try(ctx)\n",
+                "\t\t\tp->super.chain->op_DP(ctx, p->super.chain, tag, props, props != raw ? props : cooked);\n",
+                "\t\tfz_always(ctx)\n",
+                "\t\t\tpdf_drop_obj(ctx, props);\n",
+                "\t\tfz_catch(ctx)\n",
+                "\t\t\tfz_rethrow(ctx);\n",
+                "\t}\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            "\t\tbdc->raw = pdf_keep_obj(ctx, raw);\n\t\tbdc->cooked = pdf_keep_obj(ctx, raw);\n",
+            concat!(
+                "\t\t/* pdf-reader #803 */\n",
+                "\t\tbdc->raw = props_without_alt_text(ctx, p, raw);\n",
+                "\t\tbdc->cooked = pdf_keep_obj(ctx, bdc->raw);\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            "pdf_processor *\npdf_new_sanitize_filter(\n",
+            concat!(
+                "/* pdf-reader #803: a sanitize filter that also drops /ActualText, /Alt and /E from the inline\n",
+                " * property lists of BDC and DP. pdf-clean.c puts it in the redaction's filter list. */\n",
+                "pdf_processor *\n",
+                "pdf_new_sanitize_filter_strip_marked_content_alt_text(\n",
+                "\tfz_context *ctx,\n",
+                "\tpdf_document *doc,\n",
+                "\tpdf_processor *chain,\n",
+                "\tint structparents,\n",
+                "\tfz_matrix transform,\n",
+                "\tpdf_filter_options *options,\n",
+                "\tvoid *sopts)\n",
+                "{\n",
+                "\tpdf_sanitize_processor *proc = (pdf_sanitize_processor *)pdf_new_sanitize_filter(ctx, doc, chain, structparents, transform, options, sopts);\n",
+                "\tproc->strip_marked_content_alt_text = 1;\n",
+                "\treturn &proc->super;\n",
+                "}\n\n",
+                "pdf_processor *\npdf_new_sanitize_filter(\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-clean.c",
+            "static int\npdf_apply_redaction_imp(fz_context *ctx, pdf_page *page, pdf_annot *target, pdf_redact_options *redact_opts)\n",
+            concat!(
+                "/* pdf-reader #803: defined in pdf-op-filter.c. */\n",
+                "pdf_processor *pdf_new_sanitize_filter_strip_marked_content_alt_text(fz_context *ctx, pdf_document *doc, pdf_processor *chain, int structparents, fz_matrix transform, pdf_filter_options *options, void *sopts);\n\n",
+                "static int\npdf_apply_redaction_imp(fz_context *ctx, pdf_page *page, pdf_annot *target, pdf_redact_options *redact_opts, int strip_marked_content_alt_text)\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-clean.c",
+            "\tinit_redact_filter(ctx, redact_opts, &red, page, target);\n",
+            concat!(
+                "\tinit_redact_filter(ctx, redact_opts, &red, page, target);\n",
+                "\t/* pdf-reader #803 */\n",
+                "\tif (strip_marked_content_alt_text)\n",
+                "\t\tred.filter_list[0].filter = pdf_new_sanitize_filter_strip_marked_content_alt_text;\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-clean.c",
+            concat!(
+                "\treturn pdf_apply_redaction_imp(ctx, page, NULL, redact_opts);\n}\n\n",
+                "int\npdf_apply_redaction(fz_context *ctx, pdf_annot *annot, pdf_redact_options *redact_opts)\n{\n",
+                "\treturn pdf_apply_redaction_imp(ctx, annot->page, annot, redact_opts);\n}\n",
+            ),
+            concat!(
+                "\treturn pdf_apply_redaction_imp(ctx, page, NULL, redact_opts, 0);\n}\n\n",
+                "int\npdf_apply_redaction(fz_context *ctx, pdf_annot *annot, pdf_redact_options *redact_opts)\n{\n",
+                "\treturn pdf_apply_redaction_imp(ctx, annot->page, annot, redact_opts, 0);\n}\n\n",
+                "/* pdf-reader #803: as pdf_redact_page and pdf_apply_redaction, and also drop /ActualText, /Alt\n",
+                " * and /E from the inline property lists of BDC and DP in the content the redaction rewrites\n",
+                " * (the page, and the Form XObjects it instances). */\n",
+                "int\n",
+                "pdf_redact_page_strip_marked_content_alt_text(fz_context *ctx, pdf_document *doc, pdf_page *page, pdf_redact_options *redact_opts)\n",
+                "{\n",
+                "\tif (page == NULL || page->doc != doc)\n",
+                "\t\tfz_throw(ctx, FZ_ERROR_ARGUMENT, \"Can't redact a page not from the doc\");\n",
+                "\treturn pdf_apply_redaction_imp(ctx, page, NULL, redact_opts, 1);\n",
+                "}\n\n",
+                "int\n",
+                "pdf_apply_redaction_strip_marked_content_alt_text(fz_context *ctx, pdf_annot *annot, pdf_redact_options *redact_opts)\n",
+                "{\n",
+                "\treturn pdf_apply_redaction_imp(ctx, annot->page, annot, redact_opts, 1);\n",
+                "}\n",
+            ),
+        ),
+    ];
+
     for &(rel_path, old, new) in tesseract_patches
         .iter()
         .chain(freetype_patches)
         .chain(text_patches)
         .chain(tiling_patches)
+        .chain(marked_content_alt_text_patches)
     {
         let path = build_dir.join(rel_path);
         let mut source = fs::read_to_string(&path)

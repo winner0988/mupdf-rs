@@ -133,6 +133,12 @@ pub struct PdfRedactOptions {
     pub image_method: PdfRedactImageMethod,
     pub line_art: PdfRedactLineArtMethod,
     pub text: PdfRedactTextMethod,
+    /// Also removes `/ActualText`, `/Alt` and `/E` from the inline property lists of `BDC` and
+    /// `DP` (`/Span <</MCID 0 /ActualText (...)>> BDC`) in the content the redaction rewrites: the
+    /// page's content and the Form XObjects it draws, which the redaction copies. Every other key
+    /// stays. Named property lists (`/Span /MC0 BDC`, in `/Resources /Properties`) are left as they
+    /// are. Not a MuPDF option: a patch of this fork (winner0988/Pdf-reader#803). Off by default.
+    pub remove_marked_content_alt_text: bool,
 }
 
 impl PdfRedactOptions {
@@ -142,6 +148,7 @@ impl PdfRedactOptions {
             image_method: PdfRedactImageMethod::Pixels,
             line_art: PdfRedactLineArtMethod::None,
             text: PdfRedactTextMethod::Remove,
+            remove_marked_content_alt_text: false,
         }
     }
 
@@ -374,11 +381,19 @@ impl PdfAnnotation {
         self.ensure_attached()?;
         let mut raw = options.into_raw();
         unsafe {
-            ffi_try!(mupdf_pdf_apply_redaction(
-                context(),
-                self.inner.as_ptr(),
-                &raw mut raw
-            ))
+            if options.remove_marked_content_alt_text {
+                ffi_try!(mupdf_pdf_apply_redaction_strip_marked_content_alt_text(
+                    context(),
+                    self.inner.as_ptr(),
+                    &raw mut raw
+                ))
+            } else {
+                ffi_try!(mupdf_pdf_apply_redaction(
+                    context(),
+                    self.inner.as_ptr(),
+                    &raw mut raw
+                ))
+            }
         }
     }
 

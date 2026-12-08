@@ -515,11 +515,19 @@ impl PdfPage {
     pub fn redact_with_options(&mut self, options: PdfRedactOptions) -> Result<bool, Error> {
         let mut raw = options.into_raw();
         unsafe {
-            ffi_try!(mupdf_pdf_redact_page_with_options(
-                context(),
-                self.as_mut_ptr(),
-                &raw mut raw
-            ))
+            if options.remove_marked_content_alt_text {
+                ffi_try!(mupdf_pdf_redact_page_strip_marked_content_alt_text(
+                    context(),
+                    self.as_mut_ptr(),
+                    &raw mut raw
+                ))
+            } else {
+                ffi_try!(mupdf_pdf_redact_page_with_options(
+                    context(),
+                    self.as_mut_ptr(),
+                    &raw mut raw
+                ))
+            }
         }
     }
 

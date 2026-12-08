@@ -216,6 +216,7 @@ fn redacting_the_same_word_deletes_the_link_and_the_annotation() {
         image_method: PdfRedactImageMethod::None,
         line_art: PdfRedactLineArtMethod::None,
         text: PdfRedactTextMethod::Remove,
+        remove_marked_content_alt_text: false,
     })
     .unwrap();
 
