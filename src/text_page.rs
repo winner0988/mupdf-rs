@@ -852,7 +852,7 @@ mod test {
             let line = block.lines().next().expect("at least one line");
             let text_char = line.chars().next().expect("at least one char");
             let font = text_char.font().expect("char should have a font");
-            let expected_name = font.name().to_owned();
+            let expected_name = font.name().into_owned();
             (font, expected_name)
         };
 

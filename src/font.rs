@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ffi::{c_int, CStr, CString};
 use std::fmt;
 use std::str::FromStr;
@@ -102,10 +103,20 @@ impl Font {
             .map(|inner| Self { inner })
     }
 
-    pub fn name(&self) -> &str {
+    /// The font's name, with any bytes that are not UTF-8 replaced by U+FFFD.
+    ///
+    /// MuPDF takes the name from the file (a PDF font's `/BaseFont`, which may be in a legacy
+    /// encoding such as Big5 or GBK) and keeps at most 31 bytes of it, which can cut a
+    /// character in two. Use [`Font::name_bytes`] to compare names.
+    pub fn name(&self) -> Cow<'_, str> {
+        String::from_utf8_lossy(self.name_bytes())
+    }
+
+    /// The font's name as MuPDF keeps it: the bytes from the file, at most 31 of them.
+    pub fn name_bytes(&self) -> &[u8] {
         let f_name = unsafe { fz_font_name(context(), self.inner) };
         let c_name = unsafe { CStr::from_ptr(f_name) };
-        c_name.to_str().unwrap()
+        c_name.to_bytes()
     }
 
     pub fn is_bold(&self) -> bool {
@@ -188,6 +199,15 @@ mod test {
     fn test_font_name() {
         let font = Font::new("Courier").expect("new font failed");
         assert_eq!(font.name(), "Courier");
+    }
+
+    #[test]
+    fn test_font_name_cut_inside_a_character() {
+        // MuPDF keeps 31 bytes of a name: eleven 3-byte characters are cut inside the last.
+        let data = include_bytes!("../tests/files/custom.ttf");
+        let font = Font::from_bytes("一二三四五六七八九十百", data).expect("new font failed");
+        assert_eq!(font.name_bytes().len(), 31);
+        assert_eq!(font.name(), "一二三四五六七八九十\u{FFFD}");
     }
 
     #[test]
