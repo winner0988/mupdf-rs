@@ -55,5 +55,6 @@ do { \
 /* Internal error handling functions */
 void mupdf_save_error(fz_context *ctx, mupdf_error_t **errptr);
 mupdf_error_t *mupdf_new_error_from_str(const char *message);
+void mupdf_pdf_check_doc_event_panic(fz_context *ctx, pdf_document *doc);
 
 #endif /* WRAPPER_INTERNAL_H */

@@ -93,7 +93,10 @@ fz_buffer *mupdf_pdf_write_document(fz_context *ctx, pdf_document *pdf, pdf_writ
 
 void mupdf_pdf_enable_js(fz_context *ctx, pdf_document *pdf, mupdf_error_t **errptr)
 {
-    TRY_CATCH_VOID(pdf_enable_js(ctx, pdf));
+    TRY_CATCH_VOID(
+        pdf_enable_js(ctx, pdf);
+        mupdf_pdf_check_doc_event_panic(ctx, pdf)
+    );
 }
 
 void mupdf_pdf_disable_js(fz_context *ctx, pdf_document *pdf, mupdf_error_t **errptr)
@@ -110,7 +113,10 @@ void mupdf_pdf_calculate_form(fz_context *ctx, pdf_document *pdf, mupdf_error_t 
 {
     if (!pdf->recalculate) return;
 
-    TRY_CATCH_VOID(pdf_calculate_form(ctx, pdf));
+    TRY_CATCH_VOID(
+        pdf_calculate_form(ctx, pdf);
+        mupdf_pdf_check_doc_event_panic(ctx, pdf)
+    );
 }
 
 void mupdf_pdf_bake_document(fz_context *ctx, pdf_document *pdf, bool bake_annots, bool bake_widgets, mupdf_error_t **errptr)

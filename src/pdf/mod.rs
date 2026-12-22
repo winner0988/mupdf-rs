@@ -1,6 +1,7 @@
 pub mod annotation;
 pub mod document;
 pub mod filter;
+pub mod form_scripts;
 pub mod graft_map;
 pub mod intent;
 pub mod layer;
@@ -26,6 +27,7 @@ pub use document::{
     PageRange, PageSelection, PdfDocument, PdfWriteOptions, Permission,
 };
 pub use filter::PdfFilterOptions;
+pub use form_scripts::{KeystrokeEvent, KeystrokeEventResult, PdfDocEvent, ValidateEventResult};
 pub use graft_map::PdfGraftMap;
 pub use intent::Intent;
 pub use layer::{LayerConfigUiEntry, LayerConfigUiType};
