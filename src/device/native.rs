@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     cell::RefCell,
     ffi::{c_char, c_int, CStr},
     mem::ManuallyDrop,
@@ -1147,9 +1148,15 @@ unsafe extern "C" fn begin_layer<D: NativeDevice>(
 ) {
     unsafe {
         with_rust_device::<D, _>(dev, |dev| {
-            let name = CStr::from_ptr(layer_name).to_str().unwrap();
-
-            dev.begin_layer(name);
+            // MuPDF gives the bytes of a PDF name or string, which need not be UTF-8 (Big5 or GBK
+            // layer names). Use an empty name for null pointers: MuPDF pairs every begin_layer with
+            // an end_layer, so skipping the call would unbalance user devices.
+            let name = if layer_name.is_null() {
+                Cow::Borrowed("")
+            } else {
+                CStr::from_ptr(layer_name).to_string_lossy()
+            };
+            dev.begin_layer(&name);
         });
     }
 }
@@ -1171,10 +1178,16 @@ unsafe extern "C" fn begin_structure<D: NativeDevice>(
 ) {
     unsafe {
         with_rust_device::<D, _>(dev, |dev| {
-            let standard = Structure::try_from(standard as i32).unwrap();
-            let raw = CStr::from_ptr(raw).to_str().unwrap();
-
-            dev.begin_structure(standard, raw, idx as i32);
+            // Fall back to Structure::Invalid / an empty string for values this binding does not
+            // know: MuPDF pairs every begin_structure with an end_structure, so skipping the call
+            // would unbalance user devices.
+            let standard = Structure::try_from(standard as i32).unwrap_or(Structure::Invalid);
+            let raw = if raw.is_null() {
+                Cow::Borrowed("")
+            } else {
+                CStr::from_ptr(raw).to_string_lossy()
+            };
+            dev.begin_structure(standard, &raw, idx as i32);
         });
     }
 }
@@ -1195,10 +1208,16 @@ unsafe extern "C" fn begin_metatext<D: NativeDevice>(
 ) {
     unsafe {
         with_rust_device::<D, _>(dev, |dev| {
-            let meta = Metatext::try_from(meta).unwrap();
-            let text = CStr::from_ptr(text).to_str().unwrap();
-
-            dev.begin_metatext(meta, text);
+            // Fall back to ActualText / an empty string for values this binding does not know:
+            // MuPDF pairs every begin_metatext with an end_metatext, so skipping the call would
+            // unbalance user devices.
+            let meta = Metatext::try_from(meta).unwrap_or(Metatext::ActualText);
+            let text = if text.is_null() {
+                Cow::Borrowed("")
+            } else {
+                CStr::from_ptr(text).to_string_lossy()
+            };
+            dev.begin_metatext(meta, &text);
         });
     }
 }

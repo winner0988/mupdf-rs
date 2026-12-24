@@ -1260,12 +1260,121 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         ),
     ];
 
+    // Limits for the appearances MuPDF draws for annotations that have none (winner0988/Pdf-reader),
+    // not in upstream (1.28.x branch or master) as of 2026-12-25. Three loops take their step or
+    // their count from the file: the zigzag of a Squiggly annotation, the clouds of a cloudy border
+    // and the dividers of a comb text field. Each annotation gets a budget far above what a real
+    // page needs; past it the annotation is drawn with less detail, never refused, so the page
+    // still opens.
+    let appearance_patches: &[(&str, &str, &str)] = &[
+        (
+            "source/pdf/pdf-appearance.c",
+            concat!(
+                "\tint fill;\n",
+                "\tfloat spacing, radius, phase;\n",
+                "};\n",
+            ),
+            concat!(
+                "\tint fill;\n",
+                "\tfloat spacing, radius, phase;\n",
+                "\tint budget; /* pdf-reader: clouds this annotation may still draw */\n",
+                "};\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-appearance.c",
+            concat!(
+                "\tlist->phase = 0;\n",
+                "\tlist->len = 0;\n",
+                "\tlist->first = 1;\n",
+            ),
+            concat!(
+                "\tlist->phase = 0;\n",
+                "\tlist->budget = 65536;\n",
+                "\tlist->len = 0;\n",
+                "\tlist->first = 1;\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-appearance.c",
+            concat!(
+                "\tif (list->phase == 0)\n",
+                "\t\tadd_cloud(ctx, list, buf, x0, y0);\n",
+                "\n",
+                "\twhile (total - used > list->spacing - list->phase)\n",
+            ),
+            concat!(
+                "\tif (list->phase == 0)\n",
+                "\t\tadd_cloud(ctx, list, buf, x0, y0);\n",
+                "\n",
+                "\t/* pdf-reader: the spacing comes from the file (/BE /I and the border width). A line that\n",
+                "\t * needs more clouds than are left only gets the clouds at its ends. Written so that NaN\n",
+                "\t * takes this path too. */\n",
+                "\tif (!(list->spacing > 0 && total / list->spacing <= list->budget))\n",
+                "\t{\n",
+                "\t\tlist->phase = 0;\n",
+                "\t\treturn;\n",
+                "\t}\n",
+                "\tlist->budget -= (int)(total / list->spacing);\n",
+                "\n",
+                "\twhile (total - used > list->spacing - list->phase)\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-appearance.c",
+            concat!(
+                "\tfz_point quad[4], a, b, c, v;\n",
+                "\tfloat h, x, w;\n",
+                "\tpdf_obj *qp;\n",
+                "\tint i, n;\n",
+            ),
+            concat!(
+                "\tfz_point quad[4], a, b, c, v;\n",
+                "\tfloat h, x, w;\n",
+                "\tpdf_obj *qp;\n",
+                "\tint i, n;\n",
+                "\tint budget = 262144; /* pdf-reader: zigzag steps this annotation may still draw */\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-appearance.c",
+            concat!(
+                "\t\t\tfz_append_printf(ctx, buf, \"%g %g m\\n\", quad[LL].x, quad[LL].y);\n",
+                "\t\t\twhile (x < w)\n",
+            ),
+            concat!(
+                "\t\t\tfz_append_printf(ctx, buf, \"%g %g m\\n\", quad[LL].x, quad[LL].y);\n",
+                "\t\t\t/* pdf-reader: a step is a seventh of the quad's height, which is zero or tiny next to\n",
+                "\t\t\t * its width in some files. A quad that needs more steps than are left gets a\n",
+                "\t\t\t * straight line. Written so that NaN takes this path too. */\n",
+                "\t\t\tif (x < w && !(w / (h/7) <= budget))\n",
+                "\t\t\t{\n",
+                "\t\t\t\tfz_append_printf(ctx, buf, \"%g %g l\\n\", quad[LR].x, quad[LR].y);\n",
+                "\t\t\t\tx = w;\n",
+                "\t\t\t}\n",
+                "\t\t\telse if (x < w)\n",
+                "\t\t\t\tbudget -= (int)(w / (h/7));\n",
+                "\t\t\twhile (x < w)\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-appearance.c",
+            "\t\tif (has_bc && maxlen > 1)\n",
+            concat!(
+                "\t\t/* pdf-reader: /MaxLen comes from the file and can be up to INT_MAX. Past a few thousand\n",
+                "\t\t * cells the dividers are closer together than any page can show, so leave them out. */\n",
+                "\t\tif (has_bc && maxlen > 1 && maxlen <= 4096)\n",
+            ),
+        ),
+    ];
+
     for &(rel_path, old, new) in tesseract_patches
         .iter()
         .chain(freetype_patches)
         .chain(text_patches)
         .chain(tiling_patches)
         .chain(marked_content_alt_text_patches)
+        .chain(appearance_patches)
     {
         let path = build_dir.join(rel_path);
         let mut source = fs::read_to_string(&path)

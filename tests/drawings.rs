@@ -257,3 +257,88 @@ fn pdf_page_drawings_rejects_malformed_inherited_rotation_before_mutating() {
     let rotate = parent.get_dict("Rotate").unwrap().unwrap();
     assert_eq!(rotate.as_int().unwrap(), 45);
 }
+
+/// A page that draws one red square inside the marked content that `begin` opens, in a document
+/// with these extra catalog entries and objects (from object 6 on).
+fn marked_square(catalog: &str, resources: &str, begin: &str, extra: &[&str]) -> Vec<u8> {
+    let content = format!("{begin} BDC\n1 0 0 rg 100 300 200 200 re f\nEMC");
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << {resources} >> /Contents 4 0 R /StructParents 0 >>"),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "null".to_owned(),
+    ];
+    objects.extend(extra.iter().map(|object| (*object).to_owned()));
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", index + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+/// The layer name, structure tag and alternate text of marked content reach a device as the bytes
+/// of the file, which need not be UTF-8.
+#[test]
+fn names_that_are_not_utf8_do_not_panic() {
+    let layer = |name: &str| {
+        marked_square(
+            "/OCProperties << /OCGs [6 0 R] /D << /Order [6 0 R] >> >>",
+            "/Properties << /OC1 6 0 R >>",
+            "/OC /OC1",
+            &[&format!("<< /Type /OCG /Name {name} >>")],
+        )
+    };
+    let drawn = |pdf: &[u8]| {
+        let doc = PdfDocument::from_bytes(pdf).unwrap();
+        let drawings = doc.load_page(0).unwrap().drawings().unwrap();
+        assert_eq!(drawings.len(), 1, "drawings: {drawings:#?}");
+        drawings[0].layer.clone()
+    };
+
+    assert_eq!(drawn(&layer("(Layer 1)")).as_deref(), Some("Layer 1"));
+    assert_eq!(drawn(&layer("<FEFF91CD9EDE>")).as_deref(), Some("重點"));
+    // Big5 for 重點, as a string and as a name.
+    for name in ["<ADABC249>", "/#AD#AB#C2I"] {
+        let layer = drawn(&layer(name)).expect("a layer");
+        assert!(layer.contains('\u{FFFD}'), "{layer:?}");
+        assert!(layer.ends_with('I'), "{layer:?}");
+    }
+
+    let tagged = |tag: &str, properties: &str| {
+        marked_square(
+            "/StructTreeRoot 6 0 R /MarkInfo << /Marked true >>",
+            "",
+            &format!("/P << /MCID 0 {properties} >>"),
+            &[
+                &format!("<< /Type /StructTreeRoot /K 7 0 R /ParentTree << /Nums [0 [7 0 R]] >> /RoleMap << {tag} /P >> >>"),
+                &format!("<< /Type /StructElem /S {tag} /P 6 0 R /Pg 3 0 R /K 0 >>"),
+            ],
+        )
+    };
+    // GBK for 正文, and a soft hyphen in one byte, which PDFDocEncoding does not define.
+    for (tag, properties) in [
+        ("/Body", ""),
+        ("/#D5#FD#CE#C4", ""),
+        ("/Body", "/ActualText (co\\255op)"),
+        ("/Body", "/Alt (co\\255op)"),
+    ] {
+        assert_eq!(drawn(&tagged(tag, properties)), None);
+    }
+}
