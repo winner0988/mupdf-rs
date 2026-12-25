@@ -1267,7 +1267,9 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
     // detail far above what a real page needs, and so do the appearances made while loading a
     // document; past it they are drawn with less detail, never refused.
     // And the lines of a long text no longer each look through all the text after them, nor the
-    // lines of a long word in a rich text (source/html).
+    // lines of a long word in a rich text (source/html), and a text span (source/fitz) grows by
+    // doubling. struct pdf_document, which is public, gets a field at its end: the wrapper and
+    // bindgen read the unpatched headers, but they only use pointers to it.
     let appearance_patches: &[(&str, &str, &str)] = &[
         (
             "source/pdf/pdf-annot-imp.h",
@@ -1456,10 +1458,8 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
             concat!(
                 "\t\t\tpdf_obj *res = NULL;\n",
                 "\t\t\tpdf_obj *new_ap_n = NULL;\n",
-                "\t\t\t/* pdf-reader: one that replaces an appearance made here before takes no more memory. */\n",
-                "\t\t\tint new_local = local_synthesis && !(ap_n && pdf_is_local_object(ctx, annot->page->doc, ap_n));\n",
-                "\t\t\tannot->detail = 0;\n",
-                "\t\t\tif (new_local)\n",
+                "\t\t\tannot->detail = 0; /* pdf-reader */\n",
+                "\t\t\tif (local_synthesis)\n",
                 "\t\t\t\tannot->detail_limit = fz_mini(annot->detail_limit, DOCUMENT_DETAIL - annot->page->doc->local_detail);\n",
                 "\t\t\tfz_var(res);\n",
             ),
@@ -1467,18 +1467,28 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         (
             "source/pdf/pdf-appearance.c",
             concat!(
+                "\t\t\t\t\tpdf_set_annot_appearance(ctx, annot, \"N\", NULL, matrix, bbox, res, buf);\n",
+                "\t\t\t\t}\n",
                 "\t\t\t\tfz_always(ctx)\n",
-                "\t\t\t\t{\n",
-                "\t\t\t\t\tfz_drop_buffer(ctx, buf);\n",
-                "\t\t\t\t\tpdf_drop_obj(ctx, res);\n",
             ),
             concat!(
-                "\t\t\t\tfz_always(ctx)\n",
-                "\t\t\t\t{\n",
-                "\t\t\t\t\tif (new_local)\n",
+                "\t\t\t\t\tpdf_set_annot_appearance(ctx, annot, \"N\", NULL, matrix, bbox, res, buf);\n",
+                "\t\t\t\t\tif (local_synthesis)\n",
                 "\t\t\t\t\t\tannot->page->doc->local_detail += annot->detail; /* pdf-reader */\n",
-                "\t\t\t\t\tfz_drop_buffer(ctx, buf);\n",
-                "\t\t\t\t\tpdf_drop_obj(ctx, res);\n",
+                "\t\t\t\t}\n",
+                "\t\t\t\tfz_always(ctx)\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-appearance.c",
+            "\t\tneeds_resynth = pdf_annot_needs_resynthesis(ctx, annot);\n",
+            concat!(
+                "\t\tneeds_resynth = pdf_annot_needs_resynthesis(ctx, annot);\n",
+                "\t\t/* pdf-reader: with /NeedAppearances, a local appearance would be made again every time the\n",
+                "\t\t * page is loaded or updated, and the memory of the last one is not given back. Any change\n",
+                "\t\t * to the document drops the local xref, so one that is there is still right. */\n",
+                "\t\tif (needs_resynth < 0 && ap_n && pdf_is_local_object(ctx, annot->page->doc, ap_n))\n",
+                "\t\t\tneeds_resynth = 0;\n",
             ),
         ),
         (
@@ -1749,15 +1759,17 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
                 "#define LONG_WORD 1024\n",
                 "static int split_long_word(fz_context *ctx, fz_html_flow *node, layout_data *ld)\n",
                 "{\n",
-                "\tconst char *text = node->content.text;\n",
-                "\tsize_t len = strlen(text);\n",
+                "\tsize_t len = strlen(node->content.text);\n",
+                "\tsize_t done;\n",
                 "\tint r2l = node->bidi_level & 1;\n",
                 "\n",
                 "\tif (len <= LONG_WORD)\n",
                 "\t\treturn 0;\n",
                 "\n",
+                "\tdone = 0;\n",
                 "\twhile (len > LONG_WORD)\n",
                 "\t{\n",
+                "\t\tconst char *text = node->content.text + done;\n",
                 "\t\t/* Not inside a character, and if possible not before a mark. */\n",
                 "\t\tsize_t at = r2l ? LONG_WORD : len - LONG_WORD;\n",
                 "\t\tsize_t end = fz_minz(at + LONG_WORD / 2, len);\n",
@@ -1774,7 +1786,14 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
                 "\n",
                 "\t\tif (r2l)\n",
                 "\t\t{\n",
-                "\t\t\tsplit_flow_at_byte_offset_reverse(ctx, ld->pool, node, at);\n",
+                "\t\t\t/* As split_flow_at_byte_offset_reverse, but the rest is only moved once, below. */\n",
+                "\t\t\tfz_html_flow *piece = fz_pool_alloc(ctx, ld->pool, offsetof(fz_html_flow, content) + at+1);\n",
+                "\t\t\tmemcpy(piece, node, offsetof(fz_html_flow, content));\n",
+                "\t\t\tmemcpy(piece->content.text, text, at);\n",
+                "\t\t\tpiece->content.text[at] = 0;\n",
+                "\t\t\tpiece->next = node->next;\n",
+                "\t\t\tnode->next = piece;\n",
+                "\t\t\tdone += at;\n",
                 "\t\t\tlen -= at;\n",
                 "\t\t}\n",
                 "\t\telse\n",
@@ -1785,6 +1804,8 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
                 "\t\tnode->next->overflow_wrap = 1;\n",
                 "\t\tmeasure_string_w(ctx, node->next, ld->hb_buf);\n",
                 "\t}\n",
+                "\tif (done > 0)\n",
+                "\t\tmemmove(node->content.text, node->content.text + done, len+1);\n",
                 "\tmeasure_string_w(ctx, node, ld->hb_buf);\n",
                 "\treturn 1;\n",
                 "}\n",
@@ -1900,6 +1921,11 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
                 "\t\tfz_drop_stroke_state(ctx, line_ss);\n",
                 "\t\tfz_free(ctx, links); /* pdf-reader */\n",
             ),
+        ),
+        (
+            "source/fitz/text.c",
+            "\t\tnew_cap = new_cap + 36;\n",
+            "\t\tnew_cap = new_cap < 36 ? 36 : new_cap * 2; /* pdf-reader: was + 36, which copies a long text again and again */\n",
         ),
     ];
 
