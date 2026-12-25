@@ -197,6 +197,24 @@ impl PdfObject {
         Ok(output)
     }
 
+    /// Reads the decoded stream if it is at most `max` bytes, `None` if it is longer.
+    ///
+    /// The stream is decoded a piece at a time and given up at the first byte past `max`, so a
+    /// small compressed stream that is very long once decoded costs no more than `max`. A filter
+    /// that makes a whole picture at once (JBIG2, JPEG 2000) still uses the memory for it.
+    ///
+    /// Damage ends the stream, as for `read_stream`, but how much of the last piece before it is
+    /// left depends on the size of the pieces, so the two may then differ in their last bytes.
+    pub fn read_stream_limited(&self, max: usize) -> Result<Option<Vec<u8>>, Error> {
+        let inner = unsafe { ffi_try!(mupdf_pdf_read_stream_limited(context(), self.inner, max)) }?;
+        if inner.is_null() {
+            return Ok(None);
+        }
+        let mut output = Vec::new();
+        unsafe { Buffer::from_raw(inner) }.read_to_end(&mut output)?;
+        Ok(Some(output))
+    }
+
     pub fn read_raw_stream(&self) -> Result<Vec<u8>, Error> {
         let inner = unsafe { ffi_try!(mupdf_pdf_read_raw_stream(context(), self.inner)) }?;
         let buf = unsafe { Buffer::from_raw(inner) };

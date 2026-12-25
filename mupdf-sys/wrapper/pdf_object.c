@@ -372,6 +372,57 @@ fz_buffer *mupdf_pdf_read_stream(fz_context *ctx, pdf_obj *obj, mupdf_error_t **
     TRY_CATCH(fz_buffer*, NULL, pdf_load_stream(ctx, obj));
 }
 
+/* The decoded stream of obj, decoded a piece at a time and never past max + 1 bytes. NULL without
+ * an error when it is longer than max. */
+fz_buffer *mupdf_pdf_read_stream_limited(fz_context *ctx, pdf_obj *obj, size_t max, mupdf_error_t **errptr)
+{
+    fz_stream *stm = NULL;
+    fz_buffer *buf = NULL;
+    unsigned char chunk[4096];
+    size_t total = 0;
+    size_t want, got;
+    int over = 0;
+    fz_var(stm);
+    fz_var(buf);
+    fz_var(over);
+    fz_try(ctx)
+    {
+        buf = fz_new_buffer(ctx, 0);
+        stm = pdf_open_stream(ctx, obj);
+        for (;;)
+        {
+            /* One byte more than what is left tells a stream of max bytes from a longer one. */
+            want = max - total < sizeof chunk ? max - total + 1 : sizeof chunk;
+            got = fz_read(ctx, stm, chunk, want);
+            if (got == 0)
+                break;
+            if (got > max - total)
+            {
+                over = 1;
+                break;
+            }
+            fz_append_data(ctx, buf, chunk, got);
+            total += got;
+        }
+    }
+    fz_always(ctx)
+    {
+        fz_drop_stream(ctx, stm);
+    }
+    fz_catch(ctx)
+    {
+        fz_drop_buffer(ctx, buf);
+        mupdf_save_error(ctx, errptr);
+        return NULL;
+    }
+    if (over)
+    {
+        fz_drop_buffer(ctx, buf);
+        return NULL;
+    }
+    return buf;
+}
+
 fz_buffer *mupdf_pdf_read_raw_stream(fz_context *ctx, pdf_obj *obj, mupdf_error_t **errptr)
 {
     TRY_CATCH(fz_buffer*, NULL, pdf_load_raw_stream(ctx, obj));

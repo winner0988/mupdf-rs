@@ -1,5 +1,5 @@
 use mupdf::pdf::{PdfDocument, PdfObject};
-use mupdf::Error;
+use mupdf::{Buffer, Error};
 
 /// Open the shared test fixture for building array/dict objects bound to a document.
 fn open() -> PdfDocument {
@@ -147,5 +147,56 @@ fn dict_iter_pairs_outlive_source() -> Result<(), Error> {
         sum += val.as_int()?;
     }
     assert_eq!(sum, 3);
+    Ok(())
+}
+
+/// `read_stream_limited` gives what `read_stream` gives up to the limit, and `None` past it, at
+/// and around the size of the pieces it reads.
+#[test]
+fn read_stream_limited_stops_past_the_limit() -> Result<(), Error> {
+    let mut doc = open();
+    for len in [0, 1, 4095, 4096, 4097, 8192, 10_000] {
+        let payload: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        let stream = doc.add_stream(&Buffer::from_bytes(&payload)?, None, false)?;
+        assert_eq!(stream.read_stream_limited(len)?.as_ref(), Some(&payload));
+        assert_eq!(
+            stream.read_stream_limited(len + 1)?.as_ref(),
+            Some(&payload)
+        );
+        assert_eq!(
+            stream.read_stream_limited(usize::MAX)?.as_ref(),
+            Some(&payload)
+        );
+        if len > 0 {
+            assert_eq!(stream.read_stream_limited(len - 1)?, None);
+            assert_eq!(stream.read_stream_limited(0)?, None);
+        }
+    }
+    Ok(())
+}
+
+/// The limit counts what a stream decodes to, not its own bytes: 200 kB that decode to 12.8 MB.
+#[test]
+fn read_stream_limited_counts_decoded_bytes() -> Result<(), Error> {
+    let mut doc = open();
+    let mut dict = doc.new_dict()?;
+    dict.dict_put("Filter", PdfObject::new_name("RunLengthDecode")?)?;
+    // The pair (129, x) is 128 times x.
+    let data = [129, b'x'].repeat(100_000);
+    let stream = doc.add_stream(&Buffer::from_bytes(&data)?, Some(&dict), true)?;
+    assert_eq!(stream.read_stream_limited(1 << 20)?, None);
+    assert_eq!(stream.read_stream_limited(12_799_999)?, None);
+    let whole = stream.read_stream_limited(12_800_000)?.unwrap();
+    assert_eq!(whole.len(), 12_800_000);
+    assert!(whole == stream.read_stream()?);
+    Ok(())
+}
+
+#[test]
+fn read_stream_limited_refuses_what_is_no_stream() -> Result<(), Error> {
+    assert!(matches!(
+        PdfObject::new_int(1)?.read_stream_limited(10),
+        Err(Error::MuPdf(_))
+    ));
     Ok(())
 }
