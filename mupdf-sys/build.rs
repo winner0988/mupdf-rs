@@ -1368,6 +1368,27 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         ),
     ];
 
+    // MuJS, bundled with MuPDF 1.28.7 at 2c61a7be, lacks two later upstream fixes that a script of a
+    // PDF form field can reach (winner0988/Pdf-reader#238):
+    // - 8a32c397b28fe45747ac4e9e4f3dca049825eda7 (CVE-2026-88362): a number outside the range of int
+    //   used as an index was converted to int, which is undefined behaviour
+    // - e9090f1829b31d4d89ea2536a67ac39cf31dba68 (CVE-2026-150743): for-in recursed once per object
+    //   of the prototype chain, so a long chain overflowed the stack
+    // Verbatim upstream changes. The heap overflow in Array.prototype.sort (CVE-2026-110715) is
+    // fixed in the bundled version already.
+    let mujs_patches: &[(&str, &str, &str)] = &[
+        (
+            "thirdparty/mujs/jsrun.c",
+            "\tif (v->t.type == JS_TNUMBER) {\n\t\t*k = v->u.number;\n\t\treturn *k == v->u.number && *k >= 0;\n\t}\n\treturn 0;\n}\n",
+            "\tif (v->t.type == JS_TNUMBER) {\n\t\tif (v->u.number >= 0 && v->u.number <= INT_MAX) {\n\t\t\t*k = v->u.number;\n\t\t\treturn *k == v->u.number;\n\t\t}\n\t}\n\treturn 0;\n}\n",
+        ),
+        (
+            "thirdparty/mujs/jsproperty.c",
+            "\tjs_Iterator *iter = NULL;\n\tif (obj->prototype)\n\t\titer = itflatten(J, obj->prototype);\n\tif (obj->properties != &sentinel)\n\t\titer = itwalk(J, iter, obj->properties, obj->prototype);\n\treturn iter;\n",
+            "\tjs_Iterator *iter = NULL;\n\twhile (obj) {\n\t\tif (obj->properties != &sentinel)\n\t\t\titer = itwalk(J, iter, obj->properties, obj->prototype);\n\t\tobj = obj->prototype;\n\t}\n\treturn iter;\n",
+        ),
+    ];
+
     for &(rel_path, old, new) in tesseract_patches
         .iter()
         .chain(freetype_patches)
@@ -1375,6 +1396,7 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         .chain(tiling_patches)
         .chain(marked_content_alt_text_patches)
         .chain(appearance_patches)
+        .chain(mujs_patches)
     {
         let path = build_dir.join(rel_path);
         let mut source = fs::read_to_string(&path)
