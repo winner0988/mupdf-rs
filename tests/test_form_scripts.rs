@@ -489,3 +489,65 @@ fn without_js_feature_all_apis_compile_and_return_noop_results() {
     doc.clear_doc_event_handler().unwrap();
     assert!(seen.borrow().is_empty());
 }
+
+/// The text the field shows once its format script `script` has run.
+#[cfg(feature = "js")]
+fn formatted(script: &str) -> Option<String> {
+    let format = pdf_literal(script);
+    let mut doc = single_field_pdf("f1", "1", &format!("/F << /S /JavaScript /JS {format} >>"));
+    doc.enable_js().unwrap();
+    let field = first_field_ref(&doc);
+    doc.field_event_format(&field).unwrap()
+}
+
+/// MuJS recursed once per object of the prototype chain here, and this chain overflowed the stack
+/// (CVE-2026-150743). The inherited names still come in the order they had before.
+#[cfg(feature = "js")]
+#[test]
+fn for_in_walks_a_long_prototype_chain() {
+    assert_eq!(
+        formatted(
+            "var o = { a: 1 };\n\
+             for (var i = 0; i < 100000; ++i) o = Object.create(o);\n\
+             o.b = 2;\n\
+             var names = '';\n\
+             for (var k in o) names += k;\n\
+             event.value = names;"
+        )
+        .as_deref(),
+        Some("ab")
+    );
+    assert_eq!(
+        formatted(
+            "var o = Object.create({ a: 1, hidden: 1 });\n\
+             o.b = 2; o.hidden = 3;\n\
+             var names = [];\n\
+             for (var k in o) names.push(k + '=' + o[k]);\n\
+             event.value = names.sort().join(' ');"
+        )
+        .as_deref(),
+        Some("a=1 b=2 hidden=3")
+    );
+}
+
+/// Numbers that are no index, out of the range of int among them (CVE-2026-88362), name a
+/// property like any other.
+#[cfg(feature = "js")]
+#[test]
+fn numbers_out_of_range_are_no_array_index() {
+    assert_eq!(
+        formatted(
+            "var a = [7, 8];\n\
+             var keys = [1e300, -1e300, 4294967296, 2147483648, -2147483649, -1, 0.5, 0/0, 1/0];\n\
+             var ok = 0;\n\
+             for (var i = 0; i < keys.length; ++i) {\n\
+               if (a[keys[i]] === undefined) ++ok;\n\
+               a[keys[i]] = i;\n\
+               if (a[keys[i]] === i && a[String(keys[i])] === i) ++ok;\n\
+             }\n\
+             event.value = ok + ' ' + a[0] + ' ' + a[1];"
+        )
+        .as_deref(),
+        Some("18 7 8")
+    );
+}
