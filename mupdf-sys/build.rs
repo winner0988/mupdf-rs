@@ -1763,6 +1763,11 @@ impl Build {
         let zxingcpp = cfg!(feature = "zxingcpp");
         let libarchive = cfg!(feature = "libarchive");
 
+        // MuPDF packs what holds pointers to 4 bytes where GCC or Clang build for x86-64, as
+        // that processor can read them there. The text page iterators of the mupdf crate make
+        // references of such nodes, and a reference must be aligned (Pdf-reader#882).
+        self.define("FZ_POINTER_ALIGN_MOD", "8");
+
         // gates #ifdef
         self.fz_enable("XPS", xps);
         self.fz_enable("SVG", svg);
