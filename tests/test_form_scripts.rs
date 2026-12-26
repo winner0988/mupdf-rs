@@ -551,3 +551,54 @@ fn numbers_out_of_range_are_no_array_index() {
         Some("18 7 8")
     );
 }
+
+/// A function given to `replace` gets every group, also one that did not match (MuJS gives it as
+/// an empty string).
+#[cfg(feature = "js")]
+#[test]
+fn replace_passes_every_group() {
+    assert_eq!(
+        formatted(
+            "var seen = '';\n\
+             var out = 'ac-abc'.replace(/(a)(b)?(c)/g, function () {\n\
+               seen += arguments.length + ':' + arguments[2] + ' ';\n\
+               return arguments[3];\n\
+             });\n\
+             event.value = seen + out;"
+        )
+        .as_deref(),
+        Some("6: 6:b c-c")
+    );
+    // As many groups as an expression may have.
+    assert_eq!(
+        formatted(
+            "event.value = 'abcdefghijklmno'.replace(\n\
+               /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)(m)(n)(o)/,\n\
+               function () { return arguments.length + arguments[15]; });"
+        )
+        .as_deref(),
+        Some("18o")
+    );
+}
+
+/// Labelled jumps and arrays that become objects still work.
+#[cfg(feature = "js")]
+#[test]
+fn labelled_jumps_and_converted_arrays_work() {
+    assert_eq!(
+        formatted(
+            "var n = 0;\n\
+             outer: for (var i = 0; i < 5; ++i) {\n\
+               for (var j = 0; j < 5; ++j) {\n\
+                 if (j == 1) continue outer;\n\
+                 if (i == 3) break outer;\n\
+                 ++n;\n\
+               }\n\
+             }\n\
+             var a = [1, 2, 3]; a.name = 'x'; a[1000] = 4; a.first = a[0];\n\
+             event.value = [n, a.length, a.name, a[2], a[1000], a.first].join(' ');"
+        )
+        .as_deref(),
+        Some("3 1001 x 3 4 1")
+    );
+}
