@@ -1368,12 +1368,19 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         ),
     ];
 
-    // MuJS, bundled with MuPDF 1.28.7 at 2c61a7be, lacks two later upstream fixes that a script of a
+    // MuJS, bundled with MuPDF 1.28.7 at 2c61a7be, lacks later upstream fixes that a script of a
     // PDF form field can reach (winner0988/Pdf-reader#238):
     // - 8a32c397b28fe45747ac4e9e4f3dca049825eda7 (CVE-2026-88362): a number outside the range of int
     //   used as an index was converted to int, which is undefined behaviour
     // - e9090f1829b31d4d89ea2536a67ac39cf31dba68 (CVE-2026-150743): for-in recursed once per object
     //   of the prototype chain, so a long chain overflowed the stack
+    // And three more upstream fixes of the same kind:
+    // - aab59f2c8136b55e8eef7a016d5a15fe8cf69f3f (Bug 709757): a double free after an error in a
+    //   function with labelled jumps
+    // - e744aaa1176e12bb148aa70daf30af93d49944a8: an array was left without its property tree
+    //   after an error while it was converted
+    // - 312de6f6465a3d892aa0a75bbd1279817498288b (Bug 709958): replace() with a function read
+    //   past the groups of the expression
     // Verbatim upstream changes. The heap overflow in Array.prototype.sort (CVE-2026-110715) is
     // fixed in the bundled version already.
     let mujs_patches: &[(&str, &str, &str)] = &[
@@ -1386,6 +1393,21 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
             "thirdparty/mujs/jsproperty.c",
             "\tjs_Iterator *iter = NULL;\n\tif (obj->prototype)\n\t\titer = itflatten(J, obj->prototype);\n\tif (obj->properties != &sentinel)\n\t\titer = itwalk(J, iter, obj->properties, obj->prototype);\n\treturn iter;\n",
             "\tjs_Iterator *iter = NULL;\n\twhile (obj) {\n\t\tif (obj->properties != &sentinel)\n\t\t\titer = itwalk(J, iter, obj->properties, obj->prototype);\n\t\tobj = obj->prototype;\n\t}\n\treturn iter;\n",
+        ),
+        (
+            "thirdparty/mujs/jsstring.c",
+            "\t\tfor (x = 0; m.sub[x].sp; ++x) /* arg 0..x: substring and subexps that matched */\n",
+            "\t\tfor (x = 0; x < m.nsub; ++x) /* arg 0..x: substring and subexps that matched */\n",
+        ),
+        (
+            "thirdparty/mujs/jscompile.c",
+            "\t\tjs_free(J, jump);\n\t\tjump = next;\n\t}\n\tstm->jumps = NULL;\n}\n",
+            "\t\tjs_free(J, jump);\n\t\tstm->jumps = jump = next;\n\t}\n}\n",
+        ),
+        (
+            "thirdparty/mujs/jsrun.c",
+            "\t\tint i;\n\t\tchar name[32];\n\t\tif (js_try(J)) {\n\t\t\tobj->properties = NULL;\n\t\t\tjs_throw(J);\n",
+            "\t\tvolatile int i;\n\t\tint k;\n\t\tchar name[32];\n\t\tif (js_try(J)) {\n\t\t\t/* delete any array entries that were migrated to the property tree */\n\t\t\tfor (k = 0; k < i; ++k)\n\t\t\t\tjsV_delproperty(J, obj, js_itoa(name, i));\n\t\t\tjs_throw(J);\n",
         ),
     ];
 
