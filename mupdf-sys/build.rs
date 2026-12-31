@@ -1542,6 +1542,16 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         ),
     ];
 
+    // A structure tree whose parent tree lists elements without a parent (/P) is repaired when a
+    // device that takes structure (a display list, a Rust device) runs a page. The repair does not
+    // drop its reference to each parent link it makes, so every one of them leaks. Found by the
+    // fuzzing of winner0988/Pdf-reader. Not in the MuPDF 1.28.x branch or master as of 2026-12-26.
+    let structure_patches: &[(&str, &str, &str)] = &[(
+        "source/pdf/pdf-struct.c",
+        "\t\t\tpdf_dict_put(ctx, num, PDF_NAME(P), pdf_new_indirect(",
+        "\t\t\tpdf_dict_put_drop(ctx, num, PDF_NAME(P), pdf_new_indirect(",
+    )];
+
     for &(rel_path, old, new) in tesseract_patches
         .iter()
         .chain(freetype_patches)
@@ -1549,6 +1559,7 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         .chain(tiling_patches)
         .chain(marked_content_alt_text_patches)
         .chain(appearance_patches)
+        .chain(structure_patches)
     {
         let path = build_dir.join(rel_path);
         let mut source = fs::read_to_string(&path)
