@@ -1048,7 +1048,11 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
     //   repeats than could run within the timeout are refused.
     // Both estimates let through what a fast computer might still finish: small scales, opaque
     // tiles, content that takes long (winner0988/Pdf-reader#672). So both loops also look at the
-    // clock and stop with the same error after 10 s, counted over all patterns of a page.
+    // clock and stop with the same error after 10 s, counted over all patterns that one device or
+    // one interpreter of content draws: a page has one of each, and so has every annotation, form
+    // field and Type 3 glyph. Display lists and the loading and drawing of Type 3 glyphs go on
+    // after most errors, which would show half a glyph and keep it in the cache, so they pass
+    // this one on.
     let tiling_patches: &[(&str, &str, &str)] = &[
         (
             "source/fitz/draw-device.c",
@@ -1121,9 +1125,11 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
                 "\tfz_shade_color_cache *shade_cache;\n",
                 "\t/* pdf-reader #672: seconds spent repeating tiles since the device was made. */\n",
                 "\tdouble tiling_seconds;\n",
+                "\t/* The pixels of them painted since the clock was last looked at. */\n",
+                "\tdouble tiling_unchecked;\n",
                 "} fz_draw_device;\n",
                 "\n",
-                "/* The most of them. A device draws one page; the worker gives a page 30 s in all. */\n",
+                "/* The most of them. The worker gives a page 30 s in all. */\n",
                 "#define MAX_TILING_SECONDS 10.0\n",
             ),
         ),
@@ -1147,10 +1153,10 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
                 "\t\t\t{\n",
                 "\t\t\t\t/* pdf-reader #672: the estimate above only refuses what no computer could\n",
                 "\t\t\t\t * paint in time, so look at the clock too, about every 16 million pixels. */\n",
-                "\t\t\t\tunchecked += 64 + pixels_each;\n",
-                "\t\t\t\tif (unchecked > 16777216.0)\n",
+                "\t\t\t\tdev->tiling_unchecked += 64 + pixels_each;\n",
+                "\t\t\t\tif (dev->tiling_unchecked > 16777216.0)\n",
                 "\t\t\t\t{\n",
-                "\t\t\t\t\tunchecked = 0;\n",
+                "\t\t\t\t\tdev->tiling_unchecked = 0;\n",
                 "\t\t\t\t\tif (dev->tiling_seconds + (double)(clock() - started) / CLOCKS_PER_SEC > MAX_TILING_SECONDS)\n",
                 "\t\t\t\t\t\tfz_throw(ctx, FZ_ERROR_LIMIT, \"tiling pattern takes too long to paint\");\n",
                 "\t\t\t\t}\n",
@@ -1177,7 +1183,7 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
                 "\tfz_pixmap *group_alpha = NULL;\n",
                 "\tfloat threshold;\n",
                 "\tclock_t started;\n",
-                "\tdouble pixels_each, unchecked = 0;\n",
+                "\tdouble pixels_each;\n",
             ),
         ),
         (
@@ -1269,6 +1275,45 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
                 "\t\t}\n",
                 "\t\tfz_catch(ctx)\n",
                 "\t\t\tfz_rethrow(ctx);\n",
+            ),
+        ),
+        (
+            "source/fitz/list-device.c",
+            "\t\t\tif (fz_caught(ctx) == FZ_ERROR_SYSTEM)\n",
+            concat!(
+                "\t\t\t/* pdf-reader #672: what took too long is not drawn, so do not go on without it. */\n",
+                "\t\t\tif (fz_caught(ctx) == FZ_ERROR_SYSTEM ||\n",
+                "\t\t\t\t(fz_caught(ctx) == FZ_ERROR_LIMIT && !strncmp(fz_caught_message(ctx), \"tiling pattern takes too long\", 29)))\n",
+            ),
+        ),
+        (
+            "source/fitz/draw-glyph.c",
+            concat!(
+                "\t\t\tfz_rethrow_if(ctx, FZ_ERROR_SYSTEM);\n",
+                "\t\t\tfz_report_error(ctx);\n",
+            ),
+            concat!(
+                "\t\t\tfz_rethrow_if(ctx, FZ_ERROR_SYSTEM);\n",
+                "\t\t\t/* pdf-reader #672: see fz_run_display_list. */\n",
+                "\t\t\tif (!strncmp(fz_caught_message(ctx), \"tiling pattern takes too long\", 29))\n",
+                "\t\t\t\tfz_rethrow_if(ctx, FZ_ERROR_LIMIT);\n",
+                "\t\t\tfz_report_error(ctx);\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-type3.c",
+            concat!(
+                "\t\tfz_rethrow_if(ctx, FZ_ERROR_SYSTEM);\n",
+                "\t\tfz_report_error(ctx);\n",
+                "\t\tfz_warn(ctx, \"type3 glyph load failed\");\n",
+            ),
+            concat!(
+                "\t\tfz_rethrow_if(ctx, FZ_ERROR_SYSTEM);\n",
+                "\t\t/* pdf-reader #672: see fz_run_display_list. */\n",
+                "\t\tif (!strncmp(fz_caught_message(ctx), \"tiling pattern takes too long\", 29))\n",
+                "\t\t\tfz_rethrow_if(ctx, FZ_ERROR_LIMIT);\n",
+                "\t\tfz_report_error(ctx);\n",
+                "\t\tfz_warn(ctx, \"type3 glyph load failed\");\n",
             ),
         ),
     ];
