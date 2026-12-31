@@ -1050,9 +1050,10 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
     // tiles, content that takes long (winner0988/Pdf-reader#672). So both loops also look at the
     // clock and stop with the same error after 10 s, counted over all patterns that one device or
     // one interpreter of content draws: a page has one of each, and so has every annotation, form
-    // field and Type 3 glyph. Display lists and the loading and drawing of Type 3 glyphs go on
-    // after most errors, which would show half a glyph and keep it in the cache, so they pass
-    // this one on.
+    // field and Type 3 glyph. Display lists and the glyph cache go on after most errors, which
+    // would show half a glyph and keep it, so they pass this one on. Content that is recorded in a
+    // display list has no deadline: that is how Type 3 fonts are loaded, and a font that fails to
+    // load is replaced by another one without an error.
     let tiling_patches: &[(&str, &str, &str)] = &[
         (
             "source/fitz/draw-device.c",
@@ -1206,6 +1207,9 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
                 "\n",
                 "/* The most of them. The worker gives a page 30 s in all. */\n",
                 "#define MAX_TILING_SECONDS 10.0\n",
+                "\n",
+                "/* In list-device.c. */\n",
+                "int fz_is_list_device(fz_context *ctx, fz_device *dev);\n",
             ),
         ),
         (
@@ -1245,7 +1249,9 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
                 "\t\t\t{\n",
                 "\t\t\t\tfor (x = x0; x < x1; x++)\n",
                 "\t\t\t\t{\n",
-                "\t\t\t\t\tif (pr->tiling_seconds + (double)(clock() - pr->tiling_started) / CLOCKS_PER_SEC > MAX_TILING_SECONDS)\n",
+                "\t\t\t\t\t/* A Type 3 font that fails to load is replaced without an error, so let it load. */\n",
+                "\t\t\t\t\tif (pr->tiling_seconds + (double)(clock() - pr->tiling_started) / CLOCKS_PER_SEC > MAX_TILING_SECONDS &&\n",
+                "\t\t\t\t\t\t!fz_is_list_device(ctx, pr->dev))\n",
                 "\t\t\t\t\t\tfz_throw(ctx, FZ_ERROR_LIMIT, \"tiling pattern takes too long to run\");\n",
                 "\n",
                 "\t\t\t\t\t/* Calls to pdf_process_contents may cause the\n",
@@ -1301,19 +1307,17 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
             ),
         ),
         (
-            "source/pdf/pdf-type3.c",
+            "source/fitz/list-device.c",
+            "fz_device *\nfz_new_list_device(fz_context *ctx, fz_display_list *list)\n{\n",
             concat!(
-                "\t\tfz_rethrow_if(ctx, FZ_ERROR_SYSTEM);\n",
-                "\t\tfz_report_error(ctx);\n",
-                "\t\tfz_warn(ctx, \"type3 glyph load failed\");\n",
-            ),
-            concat!(
-                "\t\tfz_rethrow_if(ctx, FZ_ERROR_SYSTEM);\n",
-                "\t\t/* pdf-reader #672: see fz_run_display_list. */\n",
-                "\t\tif (!strncmp(fz_caught_message(ctx), \"tiling pattern takes too long\", 29))\n",
-                "\t\t\tfz_rethrow_if(ctx, FZ_ERROR_LIMIT);\n",
-                "\t\tfz_report_error(ctx);\n",
-                "\t\tfz_warn(ctx, \"type3 glyph load failed\");\n",
+                "/* pdf-reader #672: whether what is run into the device is only recorded. */\n",
+                "int\n",
+                "fz_is_list_device(fz_context *ctx, fz_device *dev)\n",
+                "{\n",
+                "\treturn dev->drop_device == fz_list_drop_device;\n",
+                "}\n",
+                "\n",
+                "fz_device *\nfz_new_list_device(fz_context *ctx, fz_display_list *list)\n{\n",
             ),
         ),
     ];
