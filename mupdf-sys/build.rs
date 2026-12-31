@@ -1130,6 +1130,8 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
                 "\tpdf_filter_options *global_options;\n\tfz_path *path;\n",
                 "\t/* pdf-reader #803: drop /ActualText, /Alt and /E from inline BDC and DP property lists. */\n",
                 "\tint strip_marked_content_alt_text;\n",
+                "\t/* pdf-reader: ask text_filter about where a glyph is drawn, too. */\n",
+                "\tint redact_drawn_glyphs;\n",
                 "} pdf_sanitize_processor;\n",
             ),
         ),
@@ -1213,6 +1215,7 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
                 "{\n",
                 "\tpdf_sanitize_processor *proc = (pdf_sanitize_processor *)pdf_new_sanitize_filter(ctx, doc, chain, structparents, transform, options, sopts);\n",
                 "\tproc->strip_marked_content_alt_text = 1;\n",
+                "\tproc->redact_drawn_glyphs = 1;\n",
                 "\treturn &proc->super;\n",
                 "}\n\n",
                 "pdf_processor *\npdf_new_sanitize_filter(\n",
@@ -1435,6 +1438,73 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         ),
     ];
 
+    // Not in upstream (1.28.x branch or master) as of 2026-12-31: a redaction made with the filter
+    // of #803 also removes a glyph when the place it is drawn at reaches the area, not only the box
+    // of its advance. Only adds to what is removed, and only for a glyph drawn (its middle) outside
+    // that box. Other users of the sanitize filter are asked once for each glyph, as before.
+    let drawn_glyph_patches: &[(&str, &str, &str)] = &[
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "static int\n",
+                "filter_show_char(fz_context *ctx, pdf_sanitize_processor *p, int cid, int *unicode)\n",
+            ),
+            concat!(
+                "/* pdf-reader: the box of what a glyph draws, empty when it draws nothing. fz_bound_glyph gives the\n",
+                " * box of the whole font for a font that keeps no boxes of its glyphs (the CJK fallback fonts), so\n",
+                " * those are taken from the outline. */\n",
+                "static fz_rect\n",
+                "drawn_glyph_box(fz_context *ctx, fz_font *font, int gid)\n",
+                "{\n",
+                "\tfz_rect box = fz_empty_rect;\n",
+                "\tfz_path *path;\n",
+                "\n",
+                "\tif (gid < 0 || gid >= font->glyph_count)\n",
+                "\t\treturn box;\n",
+                "\tif (font->use_glyph_bbox)\n",
+                "\t\treturn fz_bound_glyph(ctx, font, gid, fz_identity);\n",
+                "\tpath = fz_outline_glyph(ctx, font, gid, fz_identity);\n",
+                "\tif (path == NULL)\n",
+                "\t\treturn box;\n",
+                "\tfz_try(ctx)\n",
+                "\t\tbox = fz_bound_path(ctx, path, NULL, fz_identity);\n",
+                "\tfz_always(ctx)\n",
+                "\t\tfz_drop_path(ctx, path);\n",
+                "\tfz_catch(ctx)\n",
+                "\t\tfz_rethrow(ctx);\n",
+                "\treturn box;\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "filter_show_char(fz_context *ctx, pdf_sanitize_processor *p, int cid, int *unicode)\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "\t\t\tremove = p->options->text_filter(ctx, p->options->opaque, ucsbuf, ucslen, trm, ctm, bbox, gstate->pending.text.render, gstate->ca, gstate->CA);\n",
+            ),
+            concat!(
+                "\t\t\tremove = p->options->text_filter(ctx, p->options->opaque, ucsbuf, ucslen, trm, ctm, bbox, gstate->pending.text.render, gstate->ca, gstate->CA);\n",
+                "\t\t/* pdf-reader: a redaction also asks about where the glyph is drawn when that is not\n",
+                "\t\t * where its advance says. The advance can come from the file (/Widths), with any size\n",
+                "\t\t * and sign. The filter takes a tenth off each side of the box, so the middle of what is\n",
+                "\t\t * drawn is compared with that. A glyph that draws nothing has no such place. */\n",
+                "\t\tif (p->redact_drawn_glyphs && p->options->text_filter && !remove)\n",
+                "\t\t{\n",
+                "\t\t\tfz_rect drawn = drawn_glyph_box(ctx, fontdesc->font, p->tos.gid);\n",
+                "\t\t\tfloat x = (drawn.x0 + drawn.x1) / 2;\n",
+                "\t\t\tfloat y = (drawn.y0 + drawn.y1) / 2;\n",
+                "\t\t\tfloat w = (bbox.x1 - bbox.x0) / 10;\n",
+                "\t\t\tfloat h = (bbox.y1 - bbox.y0) / 10;\n",
+                "\t\t\tint inside = x >= bbox.x0 + w && x <= bbox.x1 - w && y >= bbox.y0 + h && y <= bbox.y1 - h;\n",
+                "\t\t\tif (!inside && drawn.x1 - drawn.x0 > 0.0001f && drawn.y1 - drawn.y0 > 0.0001f)\n",
+                "\t\t\t\tremove = p->options->text_filter(ctx, p->options->opaque, ucsbuf, ucslen, trm, ctm, drawn, gstate->pending.text.render, gstate->ca, gstate->CA);\n",
+                "\t\t}\n",
+            ),
+        ),
+    ];
+
     // Upstream 148b7226b4b196b9edefa09acb8b54bc145081d8 (1.28.x branch, 2026-12-02, not in 1.28.7):
     // a presentation form without a decomposition is extracted as it is, not as an uninitialised
     // character. Its other change (the hexadecimal text of the XML output) is not used here.
@@ -1468,6 +1538,7 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         .chain(appearance_patches)
         .chain(structure_patches)
         .chain(glyph_box_patches)
+        .chain(drawn_glyph_patches)
         .chain(presentation_form_patches)
     {
         let path = build_dir.join(rel_path);
