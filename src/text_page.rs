@@ -595,6 +595,12 @@ impl TextLine<'_> {
         (self.inner.wmode as u32).try_into().unwrap()
     }
 
+    /// The direction the text is written in, one unit long: that of the text matrix, whatever the
+    /// sign of the advances of the characters.
+    pub fn direction(&self) -> Point {
+        self.inner.dir.into()
+    }
+
     pub fn chars(&self) -> TextCharIter<'_> {
         TextCharIter {
             next: self.inner.first_char,
