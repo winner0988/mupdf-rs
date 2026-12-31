@@ -1435,6 +1435,30 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         ),
     ];
 
+    // Upstream 148b7226b4b196b9edefa09acb8b54bc145081d8 (1.28.x branch, 2026-12-02, not in 1.28.7):
+    // a presentation form without a decomposition is extracted as it is, not as an uninitialised
+    // character. Its other change (the hexadecimal text of the XML output) is not used here.
+    let presentation_form_patches: &[(&str, &str, &str)] = &[(
+        "source/fitz/stext-device.c",
+        concat!(
+            "\t\t\tint i, n = ucdn_compat_decompose(c, lig);\n",
+            "\t\t\tfz_add_stext_char_imp(ctx, dev, font, lig[0], glyph, trm, adv, wmode, bidi, force_new_line, flags);\n",
+            "\t\t\tfor (i = 1; i < n; ++i)\n",
+            "\t\t\t\tfz_add_stext_char_imp(ctx, dev, font, lig[i], -1, trm, 0, wmode, bidi, 0, flags);\n",
+            "\t\t\treturn;\n",
+        ),
+        concat!(
+            "\t\t\tint i, n = ucdn_compat_decompose(c, lig);\n",
+            "\t\t\tif (n > 0)\n",
+            "\t\t\t{\n",
+            "\t\t\t\tfz_add_stext_char_imp(ctx, dev, font, lig[0], glyph, trm, adv, wmode, bidi, force_new_line, flags);\n",
+            "\t\t\t\tfor (i = 1; i < n; ++i)\n",
+            "\t\t\t\t\tfz_add_stext_char_imp(ctx, dev, font, lig[i], -1, trm, 0, wmode, bidi, 0, flags);\n",
+            "\t\t\t\treturn;\n",
+            "\t\t\t}\n",
+        ),
+    )];
+
     for &(rel_path, old, new) in tesseract_patches
         .iter()
         .chain(freetype_patches)
@@ -1444,6 +1468,7 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         .chain(appearance_patches)
         .chain(structure_patches)
         .chain(glyph_box_patches)
+        .chain(presentation_form_patches)
     {
         let path = build_dir.join(rel_path);
         let mut source = fs::read_to_string(&path)
