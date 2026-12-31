@@ -976,9 +976,14 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
     for path in [&makelists, &vcxproj] {
         let text = fs::read_to_string(path)
             .map_err(|e| format!("Unable to read {}: {e}", path.display()))?;
-        if ["FAST_FLOAT", "intproto.cpp", "normmatch.cpp", "adaptmatch.cpp"]
-            .iter()
-            .any(|name| text.contains(name))
+        if [
+            "FAST_FLOAT",
+            "intproto.cpp",
+            "normmatch.cpp",
+            "adaptmatch.cpp",
+        ]
+        .iter()
+        .any(|name| text.contains(name))
         {
             legacy_off = false;
         }
@@ -990,7 +995,9 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
                 .filter(|line| line.contains("<PreprocessorDefinitions>"))
                 .collect();
             legacy_off &= !defines.is_empty()
-                && defines.iter().all(|line| line.contains("DISABLED_LEGACY_ENGINE"));
+                && defines
+                    .iter()
+                    .all(|line| line.contains("DISABLED_LEGACY_ENGINE"));
         }
     }
     if !legacy_off {
@@ -1378,6 +1385,56 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         "\t\t\tpdf_dict_put_drop(ctx, num, PDF_NAME(P), pdf_new_indirect(",
     )];
 
+    // Upstream 4b85a3e548dd6fffcc5fbddc4af5fab619d91663 (master, 2026-12-11, not in 1.28.7 or the
+    // 1.28.x branch as of 2026-12-31): the box of a glyph the sanitize filter hands on is a valid
+    // rectangle whatever the sign of its advance.
+    let glyph_box_patches: &[(&str, &str, &str)] = &[
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "\t\t\tbbox.x0 = 0;\n",
+                "\t\t\tbbox.y0 = fz_font_descender(ctx, fontdesc->font);\n",
+                "\t\t\tbbox.x1 = fz_advance_glyph(ctx, fontdesc->font, p->tos.gid, 0);\n",
+                "\t\t\tbbox.y1 = fz_font_ascender(ctx, fontdesc->font);\n",
+            ),
+            concat!(
+                "\t\t\tadv = fz_advance_glyph(ctx, fontdesc->font, p->tos.gid, 0);\n",
+                "\t\t\tif (adv < 0)\n",
+                "\t\t\t{\n",
+                "\t\t\t\tbbox.x0 = adv;\n",
+                "\t\t\t\tbbox.x1 = 0;\n",
+                "\t\t\t}\n",
+                "\t\t\telse\n",
+                "\t\t\t{\n",
+                "\t\t\t\tbbox.x0 = 0;\n",
+                "\t\t\t\tbbox.x1 = adv;\n",
+                "\t\t\t}\n",
+                "\t\t\tbbox.y0 = fz_font_descender(ctx, fontdesc->font);\n",
+                "\t\t\tbbox.y1 = fz_font_ascender(ctx, fontdesc->font);\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "\t\t\tbbox.y0 = 0;\n",
+                "\t\t\tbbox.y1 = fz_advance_glyph(ctx, fontdesc->font, p->tos.gid, 1);\n",
+            ),
+            concat!(
+                "\t\t\tadv = fz_advance_glyph(ctx, fontdesc->font, p->tos.gid, 1);\n",
+                "\t\t\tif (adv < 0)\n",
+                "\t\t\t{\n",
+                "\t\t\t\tbbox.y0 = adv;\n",
+                "\t\t\t\tbbox.y1 = 0;\n",
+                "\t\t\t}\n",
+                "\t\t\telse\n",
+                "\t\t\t{\n",
+                "\t\t\t\tbbox.y0 = 0;\n",
+                "\t\t\t\tbbox.y1 = adv;\n",
+                "\t\t\t}\n",
+            ),
+        ),
+    ];
+
     for &(rel_path, old, new) in tesseract_patches
         .iter()
         .chain(freetype_patches)
@@ -1386,6 +1443,7 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         .chain(marked_content_alt_text_patches)
         .chain(appearance_patches)
         .chain(structure_patches)
+        .chain(glyph_box_patches)
     {
         let path = build_dir.join(rel_path);
         let mut source = fs::read_to_string(&path)
