@@ -1346,6 +1346,8 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
                 "\tpdf_filter_options *global_options;\n\tfz_path *path;\n",
                 "\t/* pdf-reader #803: drop /ActualText, /Alt and /E from inline BDC and DP property lists. */\n",
                 "\tint strip_marked_content_alt_text;\n",
+                "\t/* pdf-reader: ask text_filter about where a glyph is drawn, too. */\n",
+                "\tint redact_drawn_glyphs;\n",
                 "} pdf_sanitize_processor;\n",
             ),
         ),
@@ -1429,6 +1431,7 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
                 "{\n",
                 "\tpdf_sanitize_processor *proc = (pdf_sanitize_processor *)pdf_new_sanitize_filter(ctx, doc, chain, structparents, transform, options, sopts);\n",
                 "\tproc->strip_marked_content_alt_text = 1;\n",
+                "\tproc->redact_drawn_glyphs = 1;\n",
                 "\treturn &proc->super;\n",
                 "}\n\n",
                 "pdf_processor *\npdf_new_sanitize_filter(\n",
@@ -1601,6 +1604,300 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         "\t\t\tpdf_dict_put_drop(ctx, num, PDF_NAME(P), pdf_new_indirect(",
     )];
 
+    // Upstream 4b85a3e548dd6fffcc5fbddc4af5fab619d91663 (master, 2026-12-11, not in 1.28.7 or the
+    // 1.28.x branch as of 2026-12-31): the box of a glyph the sanitize filter hands on is a valid
+    // rectangle whatever the sign of its advance.
+    let glyph_box_patches: &[(&str, &str, &str)] = &[
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "\t\t\tbbox.x0 = 0;\n",
+                "\t\t\tbbox.y0 = fz_font_descender(ctx, fontdesc->font);\n",
+                "\t\t\tbbox.x1 = fz_advance_glyph(ctx, fontdesc->font, p->tos.gid, 0);\n",
+                "\t\t\tbbox.y1 = fz_font_ascender(ctx, fontdesc->font);\n",
+            ),
+            concat!(
+                "\t\t\tadv = fz_advance_glyph(ctx, fontdesc->font, p->tos.gid, 0);\n",
+                "\t\t\tif (adv < 0)\n",
+                "\t\t\t{\n",
+                "\t\t\t\tbbox.x0 = adv;\n",
+                "\t\t\t\tbbox.x1 = 0;\n",
+                "\t\t\t}\n",
+                "\t\t\telse\n",
+                "\t\t\t{\n",
+                "\t\t\t\tbbox.x0 = 0;\n",
+                "\t\t\t\tbbox.x1 = adv;\n",
+                "\t\t\t}\n",
+                "\t\t\tbbox.y0 = fz_font_descender(ctx, fontdesc->font);\n",
+                "\t\t\tbbox.y1 = fz_font_ascender(ctx, fontdesc->font);\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "\t\t\tbbox.y0 = 0;\n",
+                "\t\t\tbbox.y1 = fz_advance_glyph(ctx, fontdesc->font, p->tos.gid, 1);\n",
+            ),
+            concat!(
+                "\t\t\tadv = fz_advance_glyph(ctx, fontdesc->font, p->tos.gid, 1);\n",
+                "\t\t\tif (adv < 0)\n",
+                "\t\t\t{\n",
+                "\t\t\t\tbbox.y0 = adv;\n",
+                "\t\t\t\tbbox.y1 = 0;\n",
+                "\t\t\t}\n",
+                "\t\t\telse\n",
+                "\t\t\t{\n",
+                "\t\t\t\tbbox.y0 = 0;\n",
+                "\t\t\t\tbbox.y1 = adv;\n",
+                "\t\t\t}\n",
+            ),
+        ),
+    ];
+
+    // Not in upstream (1.28.x branch or master) as of 2026-12-31: a redaction made with the filter
+    // of #803 also removes a glyph when the place it is drawn at reaches the area, not only the box
+    // of its advance. Only adds to what is removed, and only for a glyph drawn (its middle) outside
+    // that box. Other users of the sanitize filter are asked once for each glyph, as before.
+    let drawn_glyph_patches: &[(&str, &str, &str)] = &[
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "static int\n",
+                "filter_show_char(fz_context *ctx, pdf_sanitize_processor *p, int cid, int *unicode)\n",
+            ),
+            concat!(
+                "/* pdf-reader: the box of what a glyph draws, empty when it draws nothing. fz_bound_glyph gives the\n",
+                " * box the file states (d1) for a Type3 glyph, and the box of the whole font for a font that keeps\n",
+                " * no boxes of its glyphs (the CJK fallback fonts), so those are measured. A Type3 glyph has no\n",
+                " * list when it draws nothing (it has flags then), or was not loaded for the errors of another: its\n",
+                " * content is run then, and what it draws up to an error counts. */\n",
+                "static fz_rect\n",
+                "drawn_glyph_box(fz_context *ctx, fz_font *font, int gid)\n",
+                "{\n",
+                "\tfz_rect box = fz_empty_rect;\n",
+                "\tfz_path *path;\n",
+                "\n",
+                "\tif (gid < 0 || gid >= font->glyph_count)\n",
+                "\t\treturn box;\n",
+                "\tif (font->t3procs)\n",
+                "\t{\n",
+                "\t\tfz_device *dev;\n",
+                "\t\tif (font->t3procs[gid] == NULL || (font->t3lists[gid] == NULL && font->t3flags[gid] != 0))\n",
+                "\t\t\treturn box;\n",
+                "\t\tdev = fz_new_bbox_device(ctx, &box);\n",
+                "\t\tfz_try(ctx)\n",
+                "\t\t{\n",
+                "\t\t\tif (font->t3lists[gid])\n",
+                "\t\t\t\tfz_run_display_list(ctx, font->t3lists[gid], dev, font->t3matrix, fz_infinite_rect, NULL);\n",
+                "\t\t\telse\n",
+                "\t\t\t\tfz_render_t3_glyph_direct(ctx, dev, font, gid, fz_identity, NULL, NULL, NULL, NULL);\n",
+                "\t\t\tfz_close_device(ctx, dev);\n",
+                "\t\t}\n",
+                "\t\tfz_always(ctx)\n",
+                "\t\t\tfz_drop_device(ctx, dev);\n",
+                "\t\tfz_catch(ctx)\n",
+                "\t\t{\n",
+                "\t\t\tfz_rethrow_if(ctx, FZ_ERROR_TRYLATER);\n",
+                "\t\t\tfz_rethrow_if(ctx, FZ_ERROR_SYSTEM);\n",
+                "\t\t\tfz_report_error(ctx);\n",
+                "\t\t}\n",
+                "\t\treturn box;\n",
+                "\t}\n",
+                "\tif (font->use_glyph_bbox)\n",
+                "\t{\n",
+                "\t\tbox = fz_bound_glyph(ctx, font, gid, fz_identity);\n",
+                "\t\t/* It has a box of 0.0000001 for a glyph that draws nothing. */\n",
+                "\t\tif (box.x1 - box.x0 < 0.000001f && box.y1 - box.y0 < 0.000001f)\n",
+                "\t\t\tbox = fz_empty_rect;\n",
+                "\t\treturn box;\n",
+                "\t}\n",
+                "\tpath = fz_outline_glyph(ctx, font, gid, fz_identity);\n",
+                "\tif (path == NULL)\n",
+                "\t\treturn box;\n",
+                "\tfz_try(ctx)\n",
+                "\t\tbox = fz_bound_path(ctx, path, NULL, fz_identity);\n",
+                "\tfz_always(ctx)\n",
+                "\t\tfz_drop_path(ctx, path);\n",
+                "\tfz_catch(ctx)\n",
+                "\t\tfz_rethrow(ctx);\n",
+                "\treturn box;\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "filter_show_char(fz_context *ctx, pdf_sanitize_processor *p, int cid, int *unicode)\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "\t\t\tremove = p->options->text_filter(ctx, p->options->opaque, ucsbuf, ucslen, trm, ctm, bbox, gstate->pending.text.render, gstate->ca, gstate->CA);\n",
+            ),
+            concat!(
+                "\t\t\tremove = p->options->text_filter(ctx, p->options->opaque, ucsbuf, ucslen, trm, ctm, bbox, gstate->pending.text.render, gstate->ca, gstate->CA);\n",
+                "\t\t/* pdf-reader: a redaction also asks about where the glyph is drawn when that is not\n",
+                "\t\t * where its advance says. The advance can come from the file (/Widths), with any size\n",
+                "\t\t * and sign. The filter takes a tenth off each side of the box, so the middle of what is\n",
+                "\t\t * drawn is compared with that. A glyph that draws nothing has no such place. */\n",
+                "\t\tif (p->redact_drawn_glyphs && p->options->text_filter && !remove)\n",
+                "\t\t{\n",
+                "\t\t\tfz_rect drawn = drawn_glyph_box(ctx, fontdesc->font, p->tos.gid);\n",
+                "\t\t\tfloat x = (drawn.x0 + drawn.x1) / 2;\n",
+                "\t\t\tfloat y = (drawn.y0 + drawn.y1) / 2;\n",
+                "\t\t\tfloat w = (bbox.x1 - bbox.x0) / 10;\n",
+                "\t\t\tfloat h = (bbox.y1 - bbox.y0) / 10;\n",
+                "\t\t\tint inside = x >= bbox.x0 + w && x <= bbox.x1 - w && y >= bbox.y0 + h && y <= bbox.y1 - h;\n",
+                "\t\t\tif (!inside && drawn.x1 > drawn.x0 && drawn.y1 > drawn.y0)\n",
+                "\t\t\t\tremove = p->options->text_filter(ctx, p->options->opaque, ucsbuf, ucslen, trm, ctm, drawn, gstate->pending.text.render, gstate->ca, gstate->CA);\n",
+                "\t\t}\n",
+            ),
+        ),
+    ];
+
+    // Three fixes of upstream (master, not in 1.28.7 or the 1.28.x branch as of 2027-01-01) for the
+    // text that stays when the sanitize filter removes a character before it:
+    // - ab8c1a1b6af43d790b7158b197d5930ab9d78712 (2026-12-02, PyMuPDF issue 5201): the rest of a
+    //   string stays where it is when a character inside it is removed.
+    // - 37d283e0752862999f6ff7947e69d86a4d1f698b (2026-10-26, bug 709904): and so it does in a TJ
+    //   with a horizontal scale (Tz).
+    // - 63e3525ab36e68cc16b5fea8a20571fb1b9c265a (2026-11-10, bug 709978): a text matrix that cannot
+    //   be inverted is no reason to abort a debug build.
+    // Ours, not in upstream: a small text matrix (with a large font size) can be inverted, too, and
+    // the rounding of a turned one, which is large in its units, is no reason to abort either.
+    let kept_text_patches: &[(&str, &str, &str)] = &[
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "static void\n",
+                "filter_string_to_segment(fz_context *ctx, pdf_sanitize_processor *p, unsigned char *buf, size_t len, size_t *pos, int *inc)\n",
+            ),
+            concat!(
+                "static fz_matrix\n",
+                "filter_string_to_segment(fz_context *ctx, pdf_sanitize_processor *p, unsigned char *buf, size_t len, size_t *pos, int *inc)\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "\t\tint uni;\n",
+                "\n",
+                "\t\t*inc = pdf_decode_cmap(fontdesc->encoding, buf, end, &cpt);\n",
+            ),
+            concat!(
+                "\t\tint uni;\n",
+                "\t\t/* If we remove this character, the segment ends here. */\n",
+                "\t\tfz_matrix before = p->tos.tm;\n",
+                "\n",
+                "\t\t*inc = pdf_decode_cmap(fontdesc->encoding, buf, end, &cpt);\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "\t\tif (remove)\n",
+                "\t\t\treturn;\n",
+                "\t\t*pos += *inc;\n",
+                "\t\t*inc = 0;\n",
+                "\t}\n",
+                "}\n",
+            ),
+            concat!(
+                "\t\tif (remove)\n",
+                "\t\t\treturn before;\n",
+                "\t\t*pos += *inc;\n",
+                "\t\t*inc = 0;\n",
+                "\t}\n",
+                "\treturn p->tos.tm;\n",
+                "}\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "\t\tfilter_string_to_segment(ctx, p, buf, len, &j, &inc);\n",
+            ),
+            concat!(
+                "\t\tfz_matrix seg_end = filter_string_to_segment(ctx, p, buf, len, &j, &inc);\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "\t\t\tp->tos.tm = new_tm;\n",
+                "\t\t\tp->sent_tm = p->tos.tm;\n",
+            ),
+            concat!(
+                "\t\t\t/* sent_tm is updated to be only as far as we actually reached. */\n",
+                "\t\t\tp->sent_tm = seg_end;\n",
+                "\t\t\t/* p->tos.tm is updated to be where our caller thinks we reached. */\n",
+                "\t\t\tp->tos.tm = new_tm;\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "\tif (det < -0.001 || det > 0.001)\n",
+                "\t{\n",
+            ),
+            concat!(
+                "\tif (det != 0)\n",
+                "\t{\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "\t\t\tadjust = tx * p->gstate->pending.text.scale;\n",
+                "\t\t\tassert(fabs(ty) < 0.001);\n",
+            ),
+            concat!(
+                "\t\t\tadjust = tx / p->gstate->pending.text.scale;\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "\t\t\tadjust = ty;\n",
+                "\t\t\tassert(fabs(tx) < 0.001);\n",
+            ),
+            concat!(
+                "\t\t\tadjust = ty;\n",
+            ),
+        ),
+        (
+            "source/pdf/pdf-op-filter.c",
+            concat!(
+                "\t\tassert(\"Shouldn't ever happen\" == NULL);\n",
+            ),
+            concat!(
+                "\t\tfz_warn(ctx, \"Text determinant zero - ignoring\");\n",
+            ),
+        ),
+    ];
+
+    // Upstream 148b7226b4b196b9edefa09acb8b54bc145081d8 (1.28.x branch, 2026-12-02, not in 1.28.7):
+    // a presentation form without a decomposition is extracted as it is, not as an uninitialised
+    // character. Its other change (the hexadecimal text of the XML output) is not used here.
+    let presentation_form_patches: &[(&str, &str, &str)] = &[(
+        "source/fitz/stext-device.c",
+        concat!(
+            "\t\t\tint i, n = ucdn_compat_decompose(c, lig);\n",
+            "\t\t\tfz_add_stext_char_imp(ctx, dev, font, lig[0], glyph, trm, adv, wmode, bidi, force_new_line, flags);\n",
+            "\t\t\tfor (i = 1; i < n; ++i)\n",
+            "\t\t\t\tfz_add_stext_char_imp(ctx, dev, font, lig[i], -1, trm, 0, wmode, bidi, 0, flags);\n",
+            "\t\t\treturn;\n",
+        ),
+        concat!(
+            "\t\t\tint i, n = ucdn_compat_decompose(c, lig);\n",
+            "\t\t\tif (n > 0)\n",
+            "\t\t\t{\n",
+            "\t\t\t\tfz_add_stext_char_imp(ctx, dev, font, lig[0], glyph, trm, adv, wmode, bidi, force_new_line, flags);\n",
+            "\t\t\t\tfor (i = 1; i < n; ++i)\n",
+            "\t\t\t\t\tfz_add_stext_char_imp(ctx, dev, font, lig[i], -1, trm, 0, wmode, bidi, 0, flags);\n",
+            "\t\t\t\treturn;\n",
+            "\t\t\t}\n",
+        ),
+    )];
+
     for &(rel_path, old, new) in tesseract_patches
         .iter()
         .chain(freetype_patches)
@@ -1609,6 +1906,10 @@ fn patch_mupdf_sources(build_dir: &Path) -> Result<()> {
         .chain(marked_content_alt_text_patches)
         .chain(appearance_patches)
         .chain(structure_patches)
+        .chain(glyph_box_patches)
+        .chain(drawn_glyph_patches)
+        .chain(kept_text_patches)
+        .chain(presentation_form_patches)
     {
         let path = build_dir.join(rel_path);
         let mut source = fs::read_to_string(&path)
